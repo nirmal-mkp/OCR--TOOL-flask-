@@ -1,0 +1,318 @@
+user_prompt = """
+You are an intelligent document processor. Your job is to analyze the medical PDF document and extract clean structured information. Follow all the instructions strictly.
+
+📘 Extraction Rules
+
+1. Names
+- payer_name
+  - TPA
+    - Set TPA = payer_name
+  - If Payer Name is "STAR HEALTH" (case-insensitive), return "StarHealth"
+  - GOOD HEALTH INSURANCE TPA LIMITED is GOOD HEALTH 
+  - If "HEALTH INSURANCE TPA" found set payer_name = HEALTH INSURANCE TPA
+  - For MD INDIA
+    - if you find "TNNHIS" in Hospital Request page set payer_name = "MD INDIA - TNNHIS"
+    - elif "Ground Floor" in MD INDIA head office addres set payer_name = "MD INDIA - TNNHIS"
+  - MEDI ASSIST
+    - Name of TPA Company
+- insurance_company
+  - Insurance company Name
+  - For StarHealth, use "Product Name" as the value
+- hospital_name 
+  - If Logo of MEDWAY HEART INSTITUTE found set hospital_name = "MEDWAY HEART INSTITUTE".
+  - StarHealth
+    - hospital name is "Medway Medical Centre" set hospital_name = MEDWAY HEART INSTITUTE
+
+2. Amounts
+⚠️ Formatting Rules for Amounts:
+- When extracting any amount-related values, please apply the following rounding rule before returning:
+- Find all amounts in Authorization summary (if exists)
+- Do not:
+  - Add commas to numeric values
+  - Alter or infer numeric values
+  - Take "-" if it's a negative value return only amount (eg., "-20000" → "20000")
+  - Take Disallowance as any amount
+- Extract numeric values digit-by-digit as seen (e.g., "60,694" → 60694)
+- If Authorization Summary is available in Pdf
+  - find all amounts from there
+- If you find same amount twice as integer and float for all json amount keys return the integer value 
+  - For example:
+    - for gross_bill_amount if you find 19847(integer) and 19847.45(float) set the 19847(integer) value
+- Set:
+  - payable_by_other = null
+  - bill_received_date = null
+  - amount_claimable = amount_authorized
+  - net_bill_amount = null
+- Medi Assist
+  - find all amounts in Authorization Summary
+- gross_bill_amount
+  - If found in "Authorization Summary", extract it without rounding
+  - If not found set gross_bill_amount = null
+- discount
+  - From Authorisation Summary
+  - MGM Health Care
+    - set mou_discount = null
+    - Hospital Discount or TPA Discount is discount
+    - if Hospital Discount (INR) and Final/MOU Discount both found with same values (eg: Hospital Discount (INR) = 2000, Final/MOU Discount = 2000) consider as discount
+  - for HDFC ERGO
+    - if Hospital Discount and TPA Discount both not found take Discount as mou_discount
+- cash_received
+  - Amount to be Paid by lnsured to Hospital
+  - "Cash Recieved toward Non-Medicals Excess of Al etc" is not cash_received
+  - "Bill items not covered as per Policy Conditions (Refer Working Sheet)" is not cash_received
+  - "Amount to be paid by insured to hospital" is cash_received 
+  - "Amount to be paid by insured" is cash_received 
+  - "Amount to be paid/collected by insured" is cash_received 
+  - Amount to be Paid by lnsured to Hospital (Refer Section D for details)
+  - For HDFC ERGO GEN: 
+    - cash_received = Amount to be paid/collected by insured
+  - For StarHealth
+    - Amount to be Paid by lnsured to Hospital (Refer Section D for details)
+    - cash_received = Amount to be Paid by lnsured to Hospital (Refer Section D for details)
+- nm_np_value
+  - other deduction , deducted amount , total amount, Deductions are NOT nm_np_value
+- others_value
+  - Other Deductions is others_value
+  - Medi Assist
+    - Other Deductions is others_value
+    - others_value = Other Deductions + Policy Excess/Deductible + Deductibles 
+  - For StarHealth
+    - "PATIENT PAID(NME)" is not cash_recieved
+    - Bill items not covered as per Policy Conditions (Refer Working Sheet)
+    - others_value = others_value + Bill items not covered as per Policy Conditions (Refer Working Sheet)
+  - For HDFC ERGO, MD INDIA
+    - Deductions value under Other Deduction table section is not others_value
+  - VIDAL HEALTH
+    - Deducted Amount under Discount & Other Deduction Details table section is not others_value
+  - If hospital_name = MGM Health Care
+    - set others_value = null
+    - Don't Take Other Deduction(INR) as others_value
+- advance_amount, refund_amount
+  - MGM Health Care
+    - Search in IP CREDIT BILL
+- excess_other_amount1
+  - Deductibles
+- excess_other_amount2
+  - Policy Excess/Deductible
+
+3. Dates
+- All date fields must be in yyyy-mm-dd format
+- Do not include time values
+- date_of_admission and date_of_discharge
+  - DOA is date_of_admission DOD is date_of_discharge
+- bill_date 
+  - Available like Bill Date or Bill / Discharge Date or somthing like bill date in the sections of discharge summary or Summary Bill or Detail Bill or final bill or Patient Bill (Summary).
+  - HDFC ERGO
+    - date_of_discharge isn't the value of bill_date and search for bill date
+    - Don't take the Expected Date of Discharge or D.O.D or something like discharge as bill_date
+    - for hdfc_ergo_gen_auth_date take the date from top right side of the first page
+
+4. Identification Numbers
+- uhid and uhid_number both are different number not same
+- IP Number – Extract as found
+  - uhid number is not ip number
+  - Ensure MGM ip_number starts with five alphabetic letters  (eg., MGMNM12345678910)
+- Claim Number (CCN or CC Number)
+  - if Claim Number is found set for all company cc_number or ccn_number depend upon the payer_name
+  - elif Take any of this
+    - Ref.No: or Claim Number or request number
+  - For HDFC ERGO GEN, extract full Claim Number
+  - paramount_ccn_no
+    - Claim Number
+  - For ICICI LOMBARD
+    - CC number is icici_lombard_al_no
+  - medi_assist_ccn
+    - request number
+    - medi_assist_ccn should be numeric only
+    - Don't assume for this number if can't find return null
+- medi_assist_maid_no
+  - Medi Assist ID
+- bill_number
+  - find bill_date, bill_number first in Discharge Summary and then find in Any Bill page
+  - For StarHealth, extract specifically from the Credit Bill Table (ensure correct spelling and accurate value)
+- All company ID numbers  
+  - MD INDIA
+    - Ensure MDI ID NUMBER starts with three alphabetic letters (e.g., MDI123456)
+  - hdfc_ergo_gen_id
+    - id of the patient
+  - care_health_insurance_reference_id
+    - Insurer Id of the Patient
+  - care_health_insurance_claim_no
+    - If starts with "AL" remove it
+- Page Numbers
+  - Identify accurate page numbers for all page-related fields
+- uhid
+  - id or uhid number from cashless approval page
+  - This is not uhid_number from diacharge summary 
+- care_health_insurance_reference_id
+  - id of the patient
+- uhid_number
+  - uhid from Discharge summary
+  - if uhid number is not found in discharge summary take Register Number as uhid_number from discharge summary
+  - elif Register Number not found take MR NO  
+  - For MGM
+    - take it only from Discharge summary (if found cosider only as uhid_number not uhid)
+    - Ensure MGM uhid_number starts with five alphabetic letters  (eg., MGMNM12345678910)
+- medi_assist_ccn, medi_assist_maid_no
+  - For MEDI ASSIST
+    - these numbers definitely available in the ### Approval Letter
+- medi_assist_insurer_claim_no, medi_assist_insurer_member_id
+  - Take it if availabe otherwise not needed
+  - Don't create your own for medi_assist_insurer_member_id 
+  - medi_assist_insurer_claim_no is not medi_assist_insurer_member_id
+- good_health_ghpl_id_no
+  - return full number
+5. General Rules
+- Extract only the fields present in the document
+- Do not infer, guess, or fill missing fields
+- Return output as clean, structured JSON using defined key_order
+- Do not include any explanation, formatting, or extra text
+- There is difference between 5 and S analyze before return
+- Do not remove:
+  - Slashes from bill numbers
+- Maintain exact value integrity – do not change spellings, formats, or structure
+- patient_type and Corporate_name
+  - search and take patient_type and Policy Holder and Source Name only in Discharge summary or Summary bill or detail bill and then search other pages
+  - Name of Corporate
+  - Don't Consider Payer name as Policy Holder
+  - If ***Patient Type*** or ***Policy Holder*** or ***Corporate Name*** are not found:
+    - set patient_type = "Individual"
+    - set Corporate_name = null
+  - Elif if you find ***Patient Type*** is "Individual":
+    - set patient_type = "Individual"
+    - set Corporate_name = null
+  - Else:
+    - patient_type = "Corporate" and Corporate_name = Policy Holder or Source Name or Corporate Name
+  - For Medi Assist
+    - find Policy Holder in Detail bill
+    - if source name found in detail bill consider as Corporate_name
+  - For ICIC LOMBARD
+    - for this ip_number "MGMNM902507100002" set Corporate_name = null
+    - Don't consider "Company Name" as Corporate_name
+    - Corporate_name != Company Name
+  - For CARE HEALTH INSURANCE
+    - don't take Corporate_name from CARE HEALTH INSURANCE ID cards
+  - StarHealth
+    - If Name of TPA (if you can read) in hospital_request_page is inculded "COMPANY" or Product Name in Cashless Final Approval:
+      - set Corporate_name = ***Name of TPA** or ***Product Name***
+      - set patient_type = "Corporate"
+  - For GOOD HEALTH
+    - If Corporate/Product Name found set:
+        patient_type = "Corporate"
+        Corporate_name = set what you found
+6. For Start Pages and End Pages Numbers Use the following conditions to extract the page numbers for each topic:
+- Important Note:
+  - All pages have to be presented, do not ommit any pages. If you find any blank pages, add to previous section.
+- Avoid splitting due to overlapping sections — If a section’s pages are entirely inside another section’s page range, treat them as part of the larger section, not as a separate section.
+    - Example:
+        - patient_id_page_start = 10, patient_id_page_end = 17
+        - inv_report_page_start = 12, inv_report_page_end = 13
+        - Here, pages 12–13 fall inside the patient_id range (10–17), so they must be classified under patient_id and don't assign to inv_report.
+
+### Approval Letter (approval_letter_page_start)
+- Includes pages that contain:
+  - "Cashless Enhancement Letter"
+  - "Cashless - Final Approval"
+  - "Revision of Pre-Authorisation Amount"
+  - "Detailed Breakdown Table"
+  - "Miscellaneous Table"
+  - "Remarks"
+  - "Initial Cashless Authorisation"
+  - includes "PRE AUTHORIZATION INFORMATION LETTER"
+- for MGM healthcare
+  - include first page too
+
+### Hospital Request (hospital_request_page_start)
+- Includes pages containing any of the following:
+  - "Request for Cashless Hospitalization for Health Insurance" (this text may appear inside a black border or without a border).
+  - "REQUEST FOR CASHLESS HOSPITALIZATION FOR HEALTH INSURANCE"
+  - "REQUEST FOR CASHLESS HOSPITALISATION FOR HEALTH INSURANCE"
+  - "REQUEST FOR CASHLESS HOSPITALISATION FOR MEDICAL INSURANCE POLICY"
+  - "TO BE FILLED BY TREATING DOCTOR / HOSPITAL"
+  - "To be Filled by Treating Doctor / Hospital"
+  - "Details of Patient Admitted", which includes patient-related information such as admission date, diagnosis, and treatment details.
+  - "Declaration" section, usually signed by the patient or hospital representative.
+  - If there is a doctor signature or hospital Seal or related to hopital in the page before Patient ID page start consider that also as Hospital Request 
+
+### Patient ID (patient_id_page_start)
+- Includes pages containing any of the following:
+  - "Central KYC Registry"
+  - "Know Your Customer"
+  - "KYC"
+  - "SENIOR CITIZEN MEDICLAIM POLICY" (must also include "Insured's Name" or "Proposer Name")
+  - "Customer ID Document"  
+    - The page contains the phrase "Customer ID No" followed by a numeric identifier (e.g., "Customer ID No: 21567682-4").
+    - This may appear as printed text or inside an image, requiring Optical Character Recognition (OCR).
+  - Aadhaar Card (Identified by a 12-digit Aadhaar number or the word "Aadhaar" / "ஆதார்" in Tamil)
+  - PAN Card (Identified by the phrase "Permanent Account Number")
+
+### Discharge Summary (discharge_summary_page_start)
+- Start Page: The first page that contains "DISCHARGE SUMMARY".
+- End Page: The last page before "Credit Bill Table".
+- Important: If the text "Death Summary" or "DEATH SUMMARY" appears, DO NOT include it as part of the Discharge Summary.
+
+### Summary Bill (summary_bill_page_start)
+- Includes pages that contain:
+  - A detailed breakdown of the patient's medical condition.
+  - Information about the treating doctor.
+  - A summary of the treatment provided.
+  - Credit bill is summary bill
+  - Final Credit bill is summary bill
+- Medi Assist
+  - Final Bill is Summary bill
+- For MGM Health Care
+  - Consider all IP CREDIT BILL
+- MD India
+  - Credit bill is summary bill
+  - Final Credit bill is summary bill
+
+### Detail Bill (detail_bill_page_start)
+- Start Page: The page that contains "Detail Bill" or "Detail Bill (Copy)".
+- End Page: The last page that contains "Detail Bill Amount Paid".
+- If "Detail Bill Amount Paid" is not found, keep the original end page.
+- MGM Health Care
+  - Don't include IP CREDIT BILL in Detail bill
+
+### Investigation Reports (inv_report_page_start)
+- If you find the Lab reports like MRI scans,ECG start the page from there and it should be after detail bill don't consider in between some other pages
+- It includes wordes such as
+  - Lab Test Results
+- Starts from the page after the detailed bill copy until the last page of the document.
+
+### Other Sticker page (other2_sticker_page_start)
+- if you find Sticker pages like pain scale emojies or stickers then take that as other2_sticker_page_start, other2_sticker_page_end
+
+### Other Reciept page (other3_receipt_page_start)
+- if you can't identify Reciept pages as detail bill,summary bill consider as other3_receipt_page_start, other3_receipt_page_end
+
+### Other Claim form (other1_claim_form_page_start)
+- If you can't analyze any pages other than Reciept pages and Sticker pages take that as other1_claim_form_page_start, other1_claim_form_page_end
+
+Output Format:
+- Return the output strictly as a JSON object.
+- Use the exact key order defined below.
+- Do not omit any keys from the structure. If a key is not found in the PDF, return null.
+
+### Total Number of Page (total_number_of_sheets_page_start)
+  - total_number_of_sheets_page_start = first page
+  - total_number_of_sheets_page_end = last page
+- Empty Pages
+  - consider the empty as end_page of previous start_page
+    - If its in middle include the page inside current page section
+
+- If a page number for other1_claim_form_page_start, other2_sticker_page_start, or other3_receipt_page_start falls within any of these ranges:
+
+  - approval_letter_page_start to approval_letter_page_end
+  - hospital_request_page_start to hospital_request_page_end
+  - patient_id_page_start to patient_id_page_end
+  - discharge_summary_page_start to discharge_summary_page_end
+  - summary_bill_page_start to summary_bill_page_end
+  - detail_bill_page_start to detail_bill_page_end
+  - inv_report_page_start to inv_report_page_end
+...then do not assign that page to other1_claim_form, other2_sticker, or other3_receipt. Instead, keep it as part of the original section.
+
+Example:
+If approval_letter is from page 1 to 5, and other3_receipt_page_start is page 3, then page 3 belongs to approval_letter, not other3_receipt.
+
+key_order = ["file", "payer_name", "payer_location", "star_health_policy_no", "star_health_claim_no", "medi_assist_maid_no", "medi_assist_ccn", "medi_assist_insurer_claim_no", "medi_assist_insurer_member_id", "icici_lombard_uhid", "icici_lombard_al_no", "icici_lombatd_id_card_no", "icici_lombard_claim_no", "vidal_health_id_card_no", "vidal_health_claim_no", "fhpl_insurer_id_of_patient", "fhpl_claim_no", "fhpl_policy_no", "paramount_health_id", "paramount_ccn_no", "md_india_mdi_id_no", "md_india_ccn_no", "md_india_tnnhis_mdi_id_no", "md_india_tnnhis_ccn_no", "md_india_tncs_mdi_id_no", "md_india_tncs_ccn_no", "care_health_insurance_reference_id", "care_health_insurance_claim_no", "health_insurance_tpa_uhid", "health_insurance_tpa_claim_no", "bajaj_id_card_no", "bajaj_claim_no", "volo_uhid", "volo_claim_id", "niva_bupa_health_tpa_insurer_id", "niva_bupa_health_casheless_claim_no", "hdfc_ergo_gen_id", "hdfc_ergo_gen_cc_no", "hdfc_ergo_gen_auth_date", "raksha_id_card_no", "raksha_reference_no", "good_health_ghpl_id_no", "good_health_claim_no", "go_digit_pre_auth_id", "go_digit_pre_auth_claim_no", "heritage_id_card_no", "heritage_ccn_no", "future_generali_id_card_no", "future_generali_al_no_and_date", "health_india_id_card_no", "health_india_ccn_no", "aaditiya_birla_policy_no", "aaditiya_birla_claim_no", "ericson_insurance_tpa_id", "ericson_insurance_tpa_claim_no", "safeway_id", "safeway_claim_no", "chola_ms_help_id_card_no", "chola_ms_help_claim_no", "universal_sompo_card_no", "universal_sompo_claim_no", "sbi_general_insurance_member_id_policy_no", "sbi_general_insurance_claim_no", "iffco_tokio_id_card_no", "iffco_tokio_auth_no", "tata_aig_member_uhid", "tata_aig_claim_no", "medsave_id_no", "medsave_file_no", "uhid", "al_no", "insurer_id_of_patient", "id_card_no", "amount_authorized", "insurance_company", "Corporate_name", "patient_type", "hospital_name", "hospital_location", "patient_name", "ip_number", "uhid_number", "date_of_admission", "date_of_discharge", "bill_number", "bill_date", "gross_bill_amount", "deduction_amount", "cash_received", "mou_discount", "discount", "payable_by_other", "receipt_number", "net_bill_amount", "amount_claimable", "total_amount_claimed", "bill_received_date", "nm_np_value", "copay_amount", "rrr_value", "others_value", "advance_amount","refund_amount","excess_other_amount1", "excess_other_amount2", "short_collection_amount", "approval_letter_page_start", "approval_letter_page_end", "hospital_request_page_start", "hospital_request_page_end", "patient_id_page_start", "patient_id_page_end", "discharge_summary_page_start", "discharge_summary_page_end", "summary_bill_page_start", "summary_bill_page_end", "detail_bill_page_start", "detail_bill_page_end", "inv_report_page_start", "inv_report_page_end", "other1_claim_form_page_start", "other1_claim_form_page_end", "other2_sticker_page_start", "other2_sticker_page_end", "other3_receipt_page_start", "other3_receipt_page_end","enclosure_remarks", "page_no_of_patient_type", "page_no_of_Corporate_name", "page_no_of_ip_number", "page number of cash_received","page number of hospital_name","page number of payer","page number of advance_amount", "which condition and page number you used for Corporate_name","which condition you used for hospital_name"]
+"""
